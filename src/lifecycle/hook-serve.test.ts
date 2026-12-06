@@ -7,6 +7,7 @@
 
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
 import { tmpdir } from "node:os";
@@ -137,6 +138,86 @@ test("a warm process whose code changed on disk answers stale and runs nothing, 
   assert.ok("pong" in said[0]!);
   assert.ok("stale" in said[1]! && /changed on disk/.test(said[1].stale));
   assert.equal(existsSync(join(root, ".coherence", "hook-times")), false, "no event ran");
+});
+
+function quietServer(root: string, serverRoot = root): { server: ReturnType<typeof hookServer>; started: boolean[]; startedRoots: string[]; ask: (event: string) => Promise<unknown> } {
+  const started: boolean[] = [];
+  const startedRoots: string[] = [];
+  const server = hookServer(serverRoot, { hook: { mirrors: (mirrorsRoot, isStop) => (started.push(isStop), startedRoots.push(mirrorsRoot), true) }, mirrorQuiet: { quietMs: 300, capMs: 900 } });
+  const ask = (event: string): Promise<unknown> =>
+    event === "ping" ? server.serve({ op: "ping" }, async () => {}) : server.serve({ op: "hook", event, input: { cwd: root, session_id: "spike-quiet", hook_event_name: event, stop_hook_active: false } }, async () => {});
+  return { server, started, startedRoots, ask };
+}
+
+const pause = (ms: number): Promise<void> => new Promise((resolvePause) => setTimeout(resolvePause, ms));
+
+test("a warm process starts a stop's mirror reading once the session is quiet, any request pushing it back, and a session start's at once", async (t) => {
+  budget(t, 20, "d-4d6efcf9");
+  const root = project();
+  const { started, ask } = quietServer(root);
+  await ask("Stop");
+  assert.deepEqual(started, [], "a stop starts no mirror reading at once");
+  await pause(150);
+  await ask("ping");
+  await pause(250);
+  assert.deepEqual(started, [], "a request inside the quiet period pushes it back");
+  await pause(200);
+  assert.deepEqual(started, [false], "once quiet, one reading starts, not held to the stop interval");
+  await ask("SessionStart");
+  assert.deepEqual(started, [false, false], "a session start starts its reading at once");
+});
+
+test("a warm process started above the project counts quiet from the last of overlapping requests and starts the reading of the project that stopped", async (t) => {
+  budget(t, 20, "d-4d6efcf9");
+  const root = project();
+  const above = realpathSync(mkdtempSync(join(tmpdir(), "coherence-hook-serve-above-")));
+  made.push(above);
+  const { started, startedRoots, ask } = quietServer(root, above);
+  await Promise.all([ask("Stop"), ask("ping")]);
+  await pause(200);
+  await ask("ping");
+  await pause(250);
+  assert.deepEqual(started, [], "a request 200 ms after two overlapping ones pushes the reading back");
+  await pause(200);
+  assert.deepEqual(startedRoots, [root], "the reading is of the project that stopped, not the process's own folder");
+});
+
+test("a warm process whose session never goes quiet starts a stop's mirror reading at the cap, and one it ends with at its end", async (t) => {
+  budget(t, 20, "d-4d6efcf9");
+  const root = project();
+  const { server, started, ask } = quietServer(root);
+  const armedAt = Date.now();
+  await ask("Stop");
+  let startedAfterMs: number | undefined;
+  while (Date.now() - armedAt < 1500) {
+    await ask("ping");
+    if (startedAfterMs === undefined && started.length > 0) startedAfterMs = Date.now() - armedAt;
+    await pause(10);
+  }
+  assert.deepEqual(started, [false], "one reading through a stream of requests every 10 ms");
+  assert.ok(startedAfterMs !== undefined && startedAfterMs >= 900 && startedAfterMs < 1200, `started at the 900 ms cap, not ${startedAfterMs} ms`);
+  await ask("Stop");
+  server.startWaitingMirrorReading();
+  assert.deepEqual(started, [false, false], "a stop's reading still waiting starts when the process ends");
+  server.startWaitingMirrorReading();
+  assert.deepEqual(started, [false, false], "and only once");
+});
+
+test("a warm process that ends with a stop's mirror reading still waiting for quiet starts it as it goes", async (t) => {
+  budget(t, 20, "d-4d6efcf9");
+  const root = project();
+  const server = spawn(process.execPath, ["--disable-warning=ExperimentalWarning", CLI, "hook-serve"], { cwd: root, env: quietEnv(), stdio: ["pipe", "pipe", "inherit"] });
+  const exited = once(server, "exit");
+  const answered = new Promise<string>((resolveLine) => createInterface({ input: server.stdout }).once("line", resolveLine));
+  const [stop] = events(root).slice(-1);
+  server.stdin.write(`${JSON.stringify({ id: 0, op: "hook", event: stop!.event, input: stop!.input })}\n`);
+  await answered;
+  const startedWhileRunning = existsSync(join(root, ".coherence", "mirrors", "last-start.json"));
+  server.stdin.end();
+  await exited;
+  assert.equal(startedWhileRunning, false, "the stop started no reading while the process ran");
+  assert.ok(existsSync(join(root, ".coherence", "mirrors", "last-start.json")), "the stop's reading started as the process ended, not 5 minutes on");
+  await mirrorRefreshFinished(root);
 });
 
 test("over its socket the warm process answers until its host ends it, and is then gone with its folder, which a client reads as a process to replace", async () => {

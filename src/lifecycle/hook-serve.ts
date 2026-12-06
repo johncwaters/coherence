@@ -61,7 +61,11 @@ export interface ServeOptions {
   fingerprint?: () => string;
   /** Start or attach the root's warm server and answer its live Scope address; the enforcement door's by default. */
   scope?: (root: string) => Promise<string>;
+  mirrorQuiet?: { quietMs: number; capMs: number };
 }
+
+export const MIRROR_QUIET_MS = 5 * 60 * 1000;
+export const MIRROR_DEFER_CAP_MS = 15 * 60 * 1000;
 
 export interface HookServer {
   /**
@@ -70,6 +74,7 @@ export interface HookServer {
    * time in arrival order. Resolves whether the process should now exit.
    */
   serve(request: ServeRequest, write: (answer: ServeAnswer) => Promise<void>): Promise<{ exit: boolean }>;
+  startWaitingMirrorReading(): void;
 }
 
 /** The live Scope address through enforcement's one door, as `coherence scope` opens it. */
@@ -84,6 +89,45 @@ export function hookServer(root: string, options: ServeOptions = {}): HookServer
   const fingerprint = options.fingerprint ?? codeFingerprint;
   const loaded = fingerprint();
   let queue: Promise<unknown> = Promise.resolve();
+  const startMirrors = options.hook?.mirrors;
+  const quietMs = options.mirrorQuiet?.quietMs ?? MIRROR_QUIET_MS;
+  const capMs = options.mirrorQuiet?.capMs ?? MIRROR_DEFER_CAP_MS;
+  const rootsWaiting = new Set<string>();
+  let firstStopWaitingAt: number | undefined;
+  let quietTimer: NodeJS.Timeout | undefined;
+  let requestsInFlight = 0;
+
+  function startWaitingMirrors(): void {
+    clearTimeout(quietTimer);
+    firstStopWaitingAt = undefined;
+    const roots = [...rootsWaiting];
+    rootsWaiting.clear();
+    for (const waitingRoot of roots) startMirrors?.(waitingRoot, false);
+  }
+
+  function waitForQuiet(): void {
+    requestsInFlight -= 1;
+    clearTimeout(quietTimer);
+    if (firstStopWaitingAt === undefined) return;
+    const untilCapMs = firstStopWaitingAt + capMs - Date.now();
+    if (untilCapMs <= 0) return startWaitingMirrors();
+    if (requestsInFlight > 0) return;
+    quietTimer = setTimeout(startWaitingMirrors, Math.min(quietMs, untilCapMs));
+    quietTimer.unref();
+  }
+
+  const hookOptions: ServeOptions["hook"] =
+    startMirrors === undefined
+      ? options.hook
+      : {
+          ...options.hook,
+          mirrors: (mirrorsRoot, isStop) => {
+            if (!isStop) return startMirrors(mirrorsRoot, false);
+            rootsWaiting.add(mirrorsRoot);
+            firstStopWaitingAt ??= Date.now();
+            return false;
+          },
+        };
 
   async function one(request: ServeRequest, write: (answer: ServeAnswer) => Promise<void>): Promise<{ exit: boolean }> {
     const arrived = Date.now();
@@ -116,7 +160,7 @@ export function hookServer(root: string, options: ServeOptions = {}): HookServer
       return { exit: false };
     }
     let verdict: EditVerdict | undefined;
-    const result = await runHook(request.event, input, root, { ...options.hook, startedAt: arrived, onEditCheck: (v) => (verdict = v) });
+    const result = await runHook(request.event, input, root, { ...hookOptions, startedAt: arrived, onEditCheck: (v) => (verdict = v) });
     // Committed only once the answer was written, as the command line commits once its stdout was accepted: an unwritten feed is shown again.
     await write({ id, stdout: result.stdout, stderr: result.stderr, exit: result.exit, ms: Date.now() - arrived, ...(verdict === undefined ? {} : { verdict }) });
     result.commit?.();
@@ -125,10 +169,13 @@ export function hookServer(root: string, options: ServeOptions = {}): HookServer
 
   return {
     serve(request, write) {
-      const answered = queue.then(() => one(request, write));
+      requestsInFlight += 1;
+      clearTimeout(quietTimer);
+      const answered = queue.then(() => one(request, write)).finally(waitForQuiet);
       queue = answered.catch(() => undefined);
       return answered;
     },
+    startWaitingMirrorReading: startWaitingMirrors,
   };
 }
 
@@ -159,6 +206,7 @@ export async function runHookServe(root: string, options: ServeOptions & { socke
   let finish: (code: number) => void = () => {};
   const finished = new Promise<number>((resolve) => (finish = resolve));
   const end = (code: number): void => {
+    server.startWaitingMirrorReading();
     http?.close();
     if (folder !== undefined) rmSync(folder, { recursive: true, force: true });
     finish(code);

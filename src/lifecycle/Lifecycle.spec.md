@@ -724,6 +724,35 @@ layer: composers
   because: the tree a session leaves is the tree the next one starts on, so reading it at the stop gives the next session a fresh reading whenever it starts a reading's length later (df-84db9e4f); a subagent stops while its session still edits, and each of its stops would supersede the last one's reading
   crossing: project-source -> reading
   kinds: none
+- the warm process starts a stop's mirror reading once quiet: Under hook-serve a stop starts no mirror reading at once; it starts one once 5 minutes (MIRROR_QUIET_MS) pass with no request, any request pushing that back, and the stop takes the Structure reading instead; a session start starts its mirror reading at once.
+  over: a stop, a request 150 ms on, then quiet, with the quiet period scaled to 300 ms, then a session start
+  via: a warm process starts a stop's mirror reading once the session is quiet, any request pushing it back, and a session start's at once
+  because: a session busy between stops replaced each stop's reading, about 4 s and 440 MB, before anyone read it; once the session goes quiet the reading of the tree it left is the one the next session reads, and it runs while the agent waits
+  crossing: harness -> reading
+  refuted: let a request leave the quiet timer running -> "a warm process starts a stop's mirror reading once the session is quiet, any request pushing it back, and a session start's at once" went red in hook-serve.test.ts on its own assertion (the reading started inside the pushed-back period); restored byte for byte, green (2026-12-06)
+  kinds: none
+- the warm process reads the project that stopped once all its requests are answered: Under hook-serve the quiet period starts only once no request is in flight, so requests that overlap on the socket or stdin push it back as one, and the reading it starts is of each project whose stop asked for one, not the folder the process started in.
+  over: a process started in an empty folder above the project, a stop with a request beside it, a request 200 ms on, then quiet, with the quiet period scaled to 300 ms
+  via: a warm process started above the project counts quiet from the last of overlapping requests and starts the reading of the project that stopped
+  because: a host may run one warm process for a session that works in a project below where it started, and the socket answers requests side by side, so a timer each answer set would start the reading mid-session in the wrong folder
+  crossing: harness -> reading
+  refuted: let an answer arm the quiet timer while another request was in flight -> "a warm process started above the project counts quiet from the last of overlapping requests and starts the reading of the project that stopped" went red in hook-serve.test.ts on its own assertion (the reading started inside the pushed-back period); restored byte for byte, green (2026-12-06)
+  refuted: started the waiting reading in the process's own folder -> "a warm process started above the project counts quiet from the last of overlapping requests and starts the reading of the project that stopped" went red in hook-serve.test.ts on its own assertion (the reading was of the folder above); restored byte for byte, green (2026-12-06)
+  kinds: none
+- a stop's mirror reading waits at most the cap: Under hook-serve a stop's mirror reading starts no later than 15 minutes (MIRROR_DEFER_CAP_MS) after the first stop that asked for it, however often requests arrive, and once only.
+  over: a stop, then a request every 10 ms for 1.5 s, with the quiet period and cap scaled to 300 and 900 ms
+  via: a warm process whose session never goes quiet starts a stop's mirror reading at the cap, and one it ends with at its end
+  because: a session that never goes quiet for the whole period would otherwise read nothing until it exits
+  crossing: harness -> reading
+  refuted: waited the quiet period alone, without the cap -> "a warm process whose session never goes quiet starts a stop's mirror reading at the cap, and one it ends with at its end" went red in hook-serve.test.ts on its own assertion (no reading started through the stream); restored byte for byte, green (2026-12-06)
+  kinds: none
+- the warm process starts a waiting mirror reading as it ends: When hook-serve ends, by stdin closing, a signal or its parent going, a stop's mirror reading still waiting for quiet starts then; a process killed outright starts none, and the next session start or command line stop starts it.
+  over: a hook-serve process given one stop, then stdin closed
+  via: a warm process that ends with a stop's mirror reading still waiting for quiet starts it as it goes
+  because: the session's last stop is the one most worth a reading, and the process ends as its session does
+  crossing: harness -> reading
+  refuted: ended without starting the waiting reading -> "a warm process that ends with a stop's mirror reading still waiting for quiet starts it as it goes" went red in hook-serve.test.ts on its own assertion (no reading started as the process ended); restored byte for byte, green (2026-12-06)
+  kinds: none
 - a spec gap never refuses a stop: Regulate names the spec gaps a session touched, the handler files it changed and the untrusted entrances it declared with neither guard: nor control: none, and never refuses a stop for them.
   over: a session that changed nothing, one that changed a handler file of two gaps and declared an untrusted entrance, at Stop and at SubagentStop
   via: regulate names the gaps a session touched, a changed handler file and an untrusted entrance it declared, and never refuses a subagent stop for them
