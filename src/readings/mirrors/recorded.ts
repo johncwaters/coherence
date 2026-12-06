@@ -365,6 +365,11 @@ export function forgetMirrorAttempt(root: string): void {
   rmSync(attemptPath(root), { force: true });
 }
 
+export function forgetMirrorStartThatLostTheTurn(root: string): void {
+  forgetMirrorAttempt(root);
+  rmSync(lastStartPath(root), { force: true });
+}
+
 /** The refresh under way, when one is alive and young enough to still count. */
 export function mirrorRefreshUnderWay(root: string, now: () => number = Date.now): RefreshMark | undefined {
   try {

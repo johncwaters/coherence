@@ -1055,7 +1055,7 @@ test("each code file's extracted facts are kept once in the repository's git fol
   }
 });
 
-test("a background mirror refresh reads only while it holds its repository's one reading turn, and leaves the commit to a later hook otherwise", async () => {
+test("a background mirror refresh reads only while it holds its repository's one reading turn, and leaves the commit and the stop interval to a later hook otherwise", async () => {
   const { root, second } = driftedRepository();
   const io = { out: () => {}, err: () => {} };
   const turn = readingTurnPath(root);
@@ -1068,6 +1068,7 @@ test("a background mirror refresh reads only while it holds its repository's one
     assert.equal(await mirrorsCommand(root, ["--refresh", "--background"], io), 0);
     assert.equal(lastMirrors(root), undefined, "a turn another reading holds leaves the commit unread");
     assert.equal(mirrorsWorthStarting(root), true, "and leaves the commit to the next hook");
+    assert.equal(mirrorsWorthStarting(root, Date.now, STOP_MIRROR_INTERVAL_MS), true, "a stop's interval does not count a reading that lost the turn");
   } finally {
     otherReading.kill();
   }
