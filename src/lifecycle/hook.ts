@@ -120,7 +120,7 @@ import { DURABLE_FOLDERS, hookProject, installedRoot, type HookProject } from ".
 import { keepStateFiles } from "./state-files.ts";
 
 import { cacheDir } from "../records/index.ts";
-import { mirrorBlock, startMirrorRefresh } from "../readings/mirrors/recorded.ts";
+import { mirrorBlock, startMirrorRefresh, STOP_MIRROR_INTERVAL_MS } from "../readings/mirrors/recorded.ts";
 import type { GapState } from "../readings/scope/gaps.ts";
 import { practiceContext, practiceOrientText, practiceStopText, toolUseOf } from "./practice-delivery.ts";
 import { applyWrittenEdit, namesWrittenFiles, writerNaming, writtenEditSpecs, writtenNames, writtenTexts } from "./host-tools.ts";
@@ -1382,10 +1382,11 @@ export interface HookOptions {
    * Start the detached mirror reading at a session start and a stop, never
    * waited on: the hook never takes one. Returns whether one started, so a
    * stop then starts no Structure reading to contend with it for the
-   * repository's one reading turn. The command line passes MIRROR_REFRESH;
-   * absent (a test), nothing is started.
+   * repository's one reading turn. `isStop` says a stop asks, which the
+   * command line holds to STOP_MIRROR_INTERVAL_MS. The command line passes
+   * MIRROR_REFRESH; absent (a test), nothing is started.
    */
-  mirrors?: ((root: string) => boolean | void) | undefined;
+  mirrors?: ((root: string, isStop: boolean) => boolean | void) | undefined;
   /**
    * Start the session's read-trace snapshot detached at a stop, never waited
    * on: the stop reports the newest one already recorded. The command line
@@ -2082,7 +2083,7 @@ function keepStopReading(root: string, reading: "mirrors" | "structure"): true {
 }
 
 function startMirrorsAtStop(root: string, options: HookOptions): boolean {
-  return options.mirrors?.(root) === true && keepStopReading(root, "mirrors");
+  return options.mirrors?.(root, true) === true && keepStopReading(root, "mirrors");
 }
 
 async function startStructureAtStop(root: string, options: HookOptions): Promise<boolean> {
@@ -2192,8 +2193,9 @@ export const ECONOMY_SNAPSHOT = (root: string, session: string, fingerprint: str
   void snapshotInBackground(root, session, fingerprint, [process.execPath, ...cliArgs(OWN_CLI, "economy", "--snapshot", session)]).catch(() => false);
 };
 
-/** The mirror refresh the command line starts, only when HEAD's reading is due and did not fail as things stand: this checkout's query mirrors --refresh. Returns whether one started. */
-export const MIRROR_REFRESH = (root: string): boolean => startMirrorRefresh(root, [process.execPath, ...cliArgs(OWN_CLI, "query", "mirrors", "--refresh", "--background")]);
+/** The mirror refresh the command line starts, only when HEAD's reading is due, did not fail as things stand and, at a stop, no hook started one within STOP_MIRROR_INTERVAL_MS: this checkout's query mirrors --refresh. Returns whether one started. */
+export const MIRROR_REFRESH = (root: string, isStop = false): boolean =>
+  startMirrorRefresh(root, [process.execPath, ...cliArgs(OWN_CLI, "query", "mirrors", "--refresh", "--background")], Date.now, isStop ? STOP_MIRROR_INTERVAL_MS : 0);
 
 /** Regulate's gap lines: the gaps this session touched, advisory, or nothing. */
 export async function gapStopText(root: string, input: HookInput, changed: readonly string[]): Promise<string> {
@@ -2416,7 +2418,7 @@ export async function runHook(event: HookEvent, input: HookInput, fallbackRoot: 
     // Last, once the answer is made: a detached flush started earlier would compete with the hook's own work.
     if (event === "SessionStart" || event === "Stop") options.telemetry?.(root, event, input);
     if (event === "SessionStart") options.updateCheck?.(root, event);
-    if (event === "SessionStart") options.mirrors?.(root);
+    if (event === "SessionStart") options.mirrors?.(root, false);
     const answered = overBudget(result, ms, root);
     // What reached the host is kept for a person to read (hook-said.ts), once the answer is whole; silence keeps nothing.
     if (session !== undefined && answered.exit === 0) {

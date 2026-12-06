@@ -17,7 +17,7 @@ import type { Finding, Group, MirrorReading, Restatement, SetRef } from "./model
 import { alarmsOf, isAlarm, proposalsOf, readingText, surfaced } from "./policy.ts";
 import { Counts, Rarity } from "./rarity.ts";
 import { NO_EXCLUSIONS, sourceOf, type RestatementInput } from "./restatements.ts";
-import { lastMirrors, mirrorsWorthStarting, MIRRORS_DIR, startMirrorRefresh, ORIENT_LINE_LIMIT, orientMirrorText, RECORDED_SURFACED_CAP, recordMirrors } from "./recorded.ts";
+import { lastMirrors, mirrorsWorthStarting, MIRRORS_DIR, startMirrorRefresh, ORIENT_LINE_LIMIT, orientMirrorText, RECORDED_SURFACED_CAP, recordMirrors, STOP_MIRROR_INTERVAL_MS } from "./recorded.ts";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 
@@ -1087,5 +1087,17 @@ test("a mirror reading a hook started that ended without keeping a reading, howe
   assert.equal(mirrorsWorthStarting(root, () => start + 10 * 60_000), true, "ten minutes on, the reading is tried again");
   gitIn(root)("commit", "-q", "--allow-empty", "-m", "another commit");
   assert.equal(mirrorsWorthStarting(root, () => start + 60_000), true, "another commit is worth a reading at once");
+  rmSync(root, { recursive: true, force: true });
+});
+
+test("a stop starts no mirror reading within the minimum interval of the last one a hook started, at any commit, while a session start still does", () => {
+  const { root } = driftedRepository();
+  const start = Date.parse("2026-12-05T12:00:00Z");
+  assert.equal(startMirrorRefresh(root, [process.execPath, "-e", "setTimeout(() => {}, 2000)"], () => start), true);
+  gitIn(root)("commit", "-q", "--allow-empty", "-m", "another commit");
+  assert.equal(startMirrorRefresh(root, [process.execPath, "-e", ""], () => start + 60_000), false, "a session start while that reading runs starts none");
+  assert.equal(mirrorsWorthStarting(root, () => start + 5 * 60_000, STOP_MIRROR_INTERVAL_MS), false, "a stop five minutes on starts none, though HEAD moved and a start since was turned away");
+  assert.equal(mirrorsWorthStarting(root, () => start + 5 * 60_000), true, "a session start then starts one");
+  assert.equal(mirrorsWorthStarting(root, () => start + STOP_MIRROR_INTERVAL_MS, STOP_MIRROR_INTERVAL_MS), true, "a stop once the interval passed starts one");
   rmSync(root, { recursive: true, force: true });
 });

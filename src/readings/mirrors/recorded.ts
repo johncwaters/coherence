@@ -287,8 +287,24 @@ export function mirrorsDue(root: string): boolean {
 
 const ATTEMPT_RETRY_MS = 10 * 60 * 1000;
 
+export const STOP_MIRROR_INTERVAL_MS = 20 * 60 * 1000;
+
 function attemptPath(root: string): string {
   return join(root, MIRRORS_DIR, "attempt.json");
+}
+
+function lastStartPath(root: string): string {
+  return join(root, MIRRORS_DIR, "last-start.json");
+}
+
+function startedWithin(root: string, now: () => number, minIntervalMs: number): boolean {
+  if (minIntervalMs <= 0) return false;
+  try {
+    const age = now() - Date.parse(String((JSON.parse(readFileSync(lastStartPath(root), "utf8")) as { at?: unknown }).at));
+    return age >= 0 && age < minIntervalMs;
+  } catch {
+    return false;
+  }
 }
 
 function configText(root: string): string {
@@ -303,8 +319,8 @@ function attemptKey(root: string, state: StopState): string {
   return createHash("sha256").update(`${state.head}\0${state.rules}\0${configText(root)}`).digest("hex");
 }
 
-function isWorthStartingAt(root: string, state: StopState, key: string, now: () => number): boolean {
-  if (!isDueAt(root, state)) return false;
+function isWorthStartingAt(root: string, state: StopState, key: string, now: () => number, minIntervalMs: number): boolean {
+  if (!isDueAt(root, state) || startedWithin(root, now, minIntervalMs)) return false;
   try {
     const attempt = JSON.parse(readFileSync(attemptPath(root), "utf8")) as { key?: unknown; at?: unknown };
     const age = now() - Date.parse(String(attempt.at));
@@ -314,24 +330,35 @@ function isWorthStartingAt(root: string, state: StopState, key: string, now: () 
   }
 }
 
-export function mirrorsWorthStarting(root: string, now: () => number = Date.now): boolean {
+export function mirrorsWorthStarting(root: string, now: () => number = Date.now, minIntervalMs = 0): boolean {
   const state = stopStateOf(root);
-  return state !== undefined && isWorthStartingAt(root, state, attemptKey(root, state), now);
+  return state !== undefined && isWorthStartingAt(root, state, attemptKey(root, state), now, minIntervalMs);
 }
 
-export function startMirrorRefresh(root: string, command: readonly string[], now: () => number = Date.now): boolean {
+export function startMirrorRefresh(root: string, command: readonly string[], now: () => number = Date.now, minIntervalMs = 0): boolean {
   const state = stopStateOf(root);
   if (state === undefined) return false;
   const key = attemptKey(root, state);
-  if (!isWorthStartingAt(root, state, key, now)) return false;
+  if (!isWorthStartingAt(root, state, key, now, minIntervalMs)) return false;
   try {
     writeAtomically(attemptPath(root), JSON.stringify({ key, at: new Date(now()).toISOString() }));
   } catch {
     return false;
   }
-  if (refreshMirrorsInBackground(root, command, now)) return true;
+  if (refreshMirrorsInBackground(root, command, now)) {
+    keepLastStart(root, now);
+    return true;
+  }
   forgetMirrorAttempt(root);
   return false;
+}
+
+function keepLastStart(root: string, now: () => number): void {
+  try {
+    writeAtomically(lastStartPath(root), JSON.stringify({ at: new Date(now()).toISOString() }));
+  } catch {
+    return;
+  }
 }
 
 export function forgetMirrorAttempt(root: string): void {

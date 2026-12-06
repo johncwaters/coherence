@@ -869,7 +869,8 @@ test("the session's stop starts one background reading of the tree it leaves whe
     await runHook("SubagentStop", { agent_id: "gap-leave-sub", hook_event_name: "SubagentStop", cwd: project }, project, { refresh });
     assert.equal(started.length, 0, "a subagent stops while its session still edits: no refresh");
     let mirrorStarts = 0;
-    const mirrorsAlwaysDue = (): boolean => (mirrorStarts += 1) > 0;
+    const askedAsStop: boolean[] = [];
+    const mirrorsAlwaysDue = (_root: string, isStop: boolean): boolean => (askedAsStop.push(isStop), (mirrorStarts += 1) > 0);
     await runHook("Stop", { session_id: "gap-leave", cwd: project }, project, { refresh, mirrors: mirrorsAlwaysDue });
     assert.equal(started.length, 0, "a stop that starts a mirror reading starts no Structure reading to contend with it for the one reading turn");
     await runHook("Stop", { session_id: "gap-leave", cwd: project }, project, { refresh, mirrors: mirrorsAlwaysDue });
@@ -879,6 +880,7 @@ test("the session's stop starts one background reading of the tree it leaves whe
     await runHook("Stop", { session_id: "gap-leave", cwd: project }, project, { refresh: structureDeclines, mirrors: mirrorsAlwaysDue });
     await runHook("Stop", { session_id: "gap-leave", cwd: project }, project, { refresh: structureDeclines, mirrors: mirrorsAlwaysDue });
     assert.equal(mirrorStarts, 3, "a stop whose Structure reading starts nothing, its slot declining, starts the mirror reading instead");
+    assert.deepEqual(askedAsStop, [true, true, true], "each asks as a stop, so the command line holds it to the stop interval");
   } finally {
     remove();
   }
